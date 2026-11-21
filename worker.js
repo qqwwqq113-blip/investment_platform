@@ -87,11 +87,17 @@ function macroChange(definition, points) {
 }
 async function macroOverview(env) {
   const start = macroStart('3Y');
-  const rows = await Promise.all(MACRO_SERIES.map(async definition => {
-    const [main, lower] = await Promise.all([fredSeries(env, definition.fredId, start), definition.lowerFredId ? fredSeries(env, definition.lowerFredId, start) : Promise.resolve(null)]);
-    const latest = main.points.at(-1), lowerLatest = lower?.points.at(-1);
-    return { ...definition, latest: latest?.value ?? null, lower: lowerLatest?.value ?? null, observationDate: latest?.date || null, change: macroChange(definition, main.points), available: Boolean(latest), cache: main.cache, warning: main.warning || null, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${definition.fredId}` };
-  }));
+  const rows = [];
+  // Keep outbound FRED + Supabase connections below the Worker connection ceiling.
+  // The Fed target range uses two source series, so batches of two peak at three source requests.
+  for (let index = 0; index < MACRO_SERIES.length; index += 2) {
+    const batch = await Promise.all(MACRO_SERIES.slice(index, index + 2).map(async definition => {
+      const [main, lower] = await Promise.all([fredSeries(env, definition.fredId, start), definition.lowerFredId ? fredSeries(env, definition.lowerFredId, start) : Promise.resolve(null)]);
+      const latest = main.points.at(-1), lowerLatest = lower?.points.at(-1);
+      return { ...definition, latest: latest?.value ?? null, lower: lowerLatest?.value ?? null, observationDate: latest?.date || null, change: macroChange(definition, main.points), available: Boolean(latest), cache: main.cache, warning: main.warning || null, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${definition.fredId}` };
+    }));
+    rows.push(...batch);
+  }
   return { fetchedAt: new Date().toISOString(), source: 'Federal Reserve Bank of St. Louis · FRED', indicators: rows };
 }
 async function macroSeries(env, ids, period) {
