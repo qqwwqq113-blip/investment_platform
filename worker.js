@@ -64,7 +64,14 @@ async function fredSeries(env, fredId, start) {
     const endpoint = new URL('https://fred.stlouisfed.org/graph/fredgraph.csv');
     endpoint.searchParams.set('id', fredId);
     endpoint.searchParams.set('cosd', start);
-    const response = await fetch(endpoint, { headers: { 'user-agent': 'Investment-Intelligence-Platform/1.0' } });
+    const requestOptions = { headers: { accept: 'text/csv', 'user-agent': 'Mozilla/5.0 Investment-Intelligence-Platform/1.0' } };
+    let response = await fetch(endpoint, requestOptions);
+    if (!response.ok) {
+      // FRED's graph CDN can cache transient 520 responses for individual series.
+      // A six-hour retry key requests the same official CSV without fabricating data.
+      endpoint.searchParams.set('_', String(Math.floor(Date.now() / 21600000)));
+      response = await fetch(endpoint, requestOptions);
+    }
     if (!response.ok) throw new Error(`FRED ${fredId} ${response.status}`);
     const points = parseFredCsv(await response.text());
     if (!points.length) throw new Error(`FRED ${fredId} has no observations`);
