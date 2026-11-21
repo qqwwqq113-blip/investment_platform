@@ -28,7 +28,7 @@ const reasonNames = { REGULAR_BUY: '정기매수', QQQ_DRAWDOWN_1: 'QQQ 1차 대
 const adjustmentReasonNames = { FEES_FX: '수수료·환전 차이', MISSING_FLOW: '누락된 입금·출금', DIVIDEND_INTEREST: '배당·이자', EXECUTION_ROUNDING: '체결·반올림 차이', OTHER: '기타 원장 보정' };
 let range = 'ALL';
 let performanceView = 'value';
-let cache = { rows: [], adjustments: [], snaps: [], holdings: [], state: null, allocation: null, drawdown: null, drawdownHistory: [], advice: null, settings: { ...STRATEGY_DEFAULTS }, benchmark: { basis: null, points: [] } };
+let cache = { rows: [], adjustments: [], snaps: [], holdings: [], state: null, allocation: null, drawdown: null, drawdownHistory: [], advice: null, settings: { ...STRATEGY_DEFAULTS }, benchmark: { basis: null, points: [] }, macro: null, macroSeries: null, macroLoading: false };
 let quotes = {};
 let quotesFetchedAt = null;
 let editingId = null;
@@ -426,6 +426,89 @@ function renderMarketAnalytics() {
   $('market-analogs').innerHTML = analogs.length ? analogs.map(item => `<article class="analog-row"><strong>${item.date}<small>유사도 ${item.similarity.toFixed(0)}</small></strong><div><span>이후 3개월<b class="${item.r3 >= 0 ? 'positive' : 'negative'}">${signed(item.r3)}</b></span><span>이후 6개월<b class="${item.r6 >= 0 ? 'positive' : 'negative'}">${signed(item.r6)}</b></span><span>이후 12개월<b class="${item.r12 >= 0 ? 'positive' : 'negative'}">${signed(item.r12)}</b></span></div></article>`).join('') : '<p class="empty">유사 구간 계산에 필요한 장기 데이터가 부족합니다.</p>';
 }
 
+function macroValue(indicator) {
+  if (!indicator.available || !Number.isFinite(indicator.latest)) return '데이터 없음';
+  if (indicator.id === 'fed_rate' && Number.isFinite(indicator.lower)) return `${indicator.lower.toFixed(2)}–${indicator.latest.toFixed(2)}%`;
+  if (indicator.id === 'm2') return `$${(indicator.latest / 1000).toFixed(2)}조`;
+  if (indicator.id === 'fed_assets') return `$${(indicator.latest / 1000000).toFixed(2)}조`;
+  if (['us2y', 'us10y', 'yield_spread', 'unemployment', 'hy_spread'].includes(indicator.id)) return `${indicator.latest.toFixed(2)}${indicator.unit}`;
+  return `${num.format(indicator.latest)}${indicator.unit === 'pt' ? '' : ` ${indicator.unit}`}`;
+}
+function macroChangeText(indicator) {
+  if (!Number.isFinite(indicator.change)) return '변화량 없음';
+  const sign = indicator.change > 0 ? '+' : '';
+  const suffix = indicator.changeUnit === 'bp' ? 'bp' : indicator.changeUnit === '%' ? '%' : indicator.changeUnit;
+  const basis = ['m2', 'cpi', 'core_pce'].includes(indicator.id) ? '전년 대비' : '직전 관측 대비';
+  return `${basis} ${sign}${indicator.change.toFixed(2)}${suffix}`;
+}
+function renderMacroOverview() {
+  const indicators = cache.macro?.indicators || [];
+  const unavailable = indicators.filter(item => !item.available);
+  $('macro-cards').innerHTML = indicators.length ? indicators.map(indicator => `<article class="macro-card ${indicator.available ? '' : 'unavailable'}"><div><span>${indicator.label}</span><a href="${indicator.sourceUrl}" target="_blank" rel="noreferrer" aria-label="${indicator.label} FRED 출처">FRED</a></div><strong>${macroValue(indicator)}</strong><p class="${Number(indicator.change) > 0 ? 'positive' : Number(indicator.change) < 0 ? 'negative' : ''}">${macroChangeText(indicator)}</p><small>${indicator.observationDate || '관측일 없음'} · ${indicator.cadence}</small>${indicator.id === 'fed_rate' ? '<em>카드: 목표 범위 · 차트: 상단 금리</em>' : ''}</article>`).join('') : '<p class="empty">확보된 시장 지표가 없습니다.</p>';
+  $('macro-status').textContent = indicators.length ? `${indicators.filter(item => item.available).length}/${indicators.length}개 지표 · ${new Date(cache.macro.fetchedAt).toLocaleString('ko-KR')} 조회` : 'FRED 데이터 없음';
+  $('macro-status').classList.toggle('stale', unavailable.length > 0);
+  $('macro-data-warning').textContent = unavailable.length ? `${unavailable.map(item => item.label).join(', ')} 지표를 확보하지 못했습니다. 임의값 없이 비워 두었습니다.` : '모든 지표는 FRED의 최신 공개 관측값이며, 발표 주기에 따라 기준일이 다릅니다.';
+  $('macro-data-warning').classList.toggle('error', unavailable.length > 0);
+  const selected = new Set(['us10y', 'vix', 'sp500']);
+  $('macro-series-options').innerHTML = '<legend>지표 선택 · 최대 3개</legend>' + indicators.map(indicator => `<label><input type="checkbox" data-macro-series="${indicator.id}" ${selected.has(indicator.id) && indicator.available ? 'checked' : ''} ${indicator.available ? '' : 'disabled'} /> ${indicator.shortLabel}</label>`).join('');
+  document.querySelectorAll('[data-macro-series]').forEach(input => { input.onchange = () => {
+    const checked = [...document.querySelectorAll('[data-macro-series]:checked')];
+    if (checked.length > 3) { input.checked = false; $('macro-selection-error').textContent = '비교 지표는 최대 3개까지 선택할 수 있습니다.'; return; }
+    $('macro-selection-error').textContent = checked.length ? '' : '지표를 1개 이상 선택하세요.';
+    loadMacroSeries();
+  }; });
+}
+function selectedMacroIds() { return [...document.querySelectorAll('[data-macro-series]:checked')].map(input => input.dataset.macroSeries); }
+function normalizedMacroSeries() {
+  const mode = $('macro-normalization').value;
+  return (cache.macroSeries?.series || []).map(series => {
+    const base = series.points[0]?.value;
+    if (!Number.isFinite(base)) return { ...series, points: [] };
+    return { ...series, points: series.points.map(point => ({ ...point, plotted: mode === 'normalized' ? point.value / base * 100 : mode === 'change' ? point.value - base : point.value })) };
+  });
+}
+function renderMacroChart() {
+  const series = normalizedMacroSeries().filter(item => item.points.length > 1);
+  if (!series.length) { $('macro-comparison-chart').innerHTML = '<p class="empty">선택 기간에 비교 가능한 관측값이 없습니다.</p>'; $('macro-chart-legend').innerHTML = ''; return; }
+  const values = series.flatMap(item => item.points.map(point => point.plotted));
+  const dates = series.flatMap(item => item.points.map(point => new Date(`${point.date}T00:00:00Z`).getTime()));
+  let low = Math.min(...values), high = Math.max(...values);
+  if (Math.abs(high - low) < 1e-9) { low -= 1; high += 1; }
+  const start = Math.min(...dates), end = Math.max(...dates), width = 900, height = 330, pad = 44;
+  const x = date => pad + (new Date(`${date}T00:00:00Z`).getTime() - start) / Math.max(1, end - start) * (width - pad * 2);
+  const y = value => height - pad - (value - low) / (high - low) * (height - pad * 2);
+  const mode = $('macro-normalization').value;
+  const grid = Array.from({ length: 5 }, (_, index) => { const value = low + (high - low) * index / 4; return `<line class="grid-line" x1="${pad}" x2="${width - pad}" y1="${y(value)}" y2="${y(value)}"/><text x="4" y="${y(value) + 4}">${value.toFixed(Math.abs(value) < 10 ? 2 : 1)}</text>`; }).join('');
+  const paths = series.map(item => `<path d="${item.points.map((point, index) => `${index ? 'L' : 'M'}${x(point.date).toFixed(1)},${y(point.plotted).toFixed(1)}`).join(' ')}" fill="none" stroke="${item.color}" stroke-width="3" vector-effect="non-scaling-stroke"/>`).join('');
+  $('macro-comparison-chart').innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${grid}${paths}</svg>`;
+  $('macro-chart-legend').innerHTML = series.map(item => `<span><i style="background:${item.color}"></i>${item.label}${mode === 'raw' ? ` (${item.unit})` : ''}</span>`).join('');
+  const first = new Date(start).toISOString().slice(0, 10), last = new Date(end).toISOString().slice(0, 10);
+  $('macro-chart-summary').textContent = `${first} ~ ${last} · ${$('macro-period').selectedOptions[0].textContent} · ${$('macro-normalization').selectedOptions[0].textContent}`;
+}
+async function loadMacroSeries() {
+  const ids = selectedMacroIds();
+  if (!ids.length) { renderMacroChart(); return; }
+  $('macro-chart-summary').textContent = '비교 시계열을 불러오는 중입니다.';
+  const response = await api(`/api/macro/series?ids=${encodeURIComponent(ids.join(','))}&period=${encodeURIComponent($('macro-period').value)}`);
+  if (response.error) { cache.macroSeries = { series: [] }; $('macro-chart-summary').textContent = response.error.message; renderMacroChart(); return; }
+  cache.macroSeries = response.data;
+  renderMacroChart();
+}
+async function loadMacro() {
+  if (cache.macroLoading || cache.macro) return;
+  cache.macroLoading = true;
+  const response = await api('/api/macro/overview');
+  cache.macroLoading = false;
+  if (response.error) { $('macro-status').textContent = 'FRED 연결 실패'; $('macro-cards').innerHTML = '<p class="empty">시장 지표를 불러오지 못했습니다.</p>'; $('macro-data-warning').textContent = response.error.message; $('macro-data-warning').classList.add('error'); return; }
+  cache.macro = response.data;
+  renderMacroOverview();
+  await loadMacroSeries();
+}
+function selectMarketTab(tab) {
+  document.querySelectorAll('[data-market-tab]').forEach(button => { const active = button.dataset.marketTab === tab; button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active)); });
+  document.querySelectorAll('[data-market-panel]').forEach(panel => panel.classList.toggle('hidden', panel.dataset.marketPanel !== tab));
+}
+
 async function loadResearchHistories() {
   if (researchHistories) return researchHistories;
   $('research-data-status').textContent = 'QQQ · QLD · SGOV 가격 로딩 중';
@@ -623,6 +706,7 @@ async function load() {
   await loadQuotes(cache.rows);
   render();
   notice(settingsWarning, Boolean(settingsWarning));
+  loadMacro();
 }
 
 function page(name) {
@@ -770,6 +854,9 @@ document.querySelectorAll('[data-market-series]').forEach(input => { input.oncha
 }; });
 $('market-period').onchange = renderMarketChart;
 $('market-normalization').onchange = renderMarketChart;
+document.querySelectorAll('[data-market-tab]').forEach(button => { button.onclick = () => selectMarketTab(button.dataset.marketTab); });
+$('macro-period').onchange = loadMacroSeries;
+$('macro-normalization').onchange = renderMacroChart;
 ['drawdown', 'concentration', 'leverage'].forEach(key => { $(`risk-weight-${key}`).oninput = event => {
   event.target.nextElementSibling.value = `${event.target.value}%`;
   const weights = Object.fromEntries(['drawdown', 'concentration', 'leverage'].map(name => [name, Number($(`risk-weight-${name}`).value)]));

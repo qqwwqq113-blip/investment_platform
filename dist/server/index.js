@@ -6,6 +6,104 @@ const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(
 const STRATEGY_DEFAULTS = Object.freeze({ targetQQQ: 10, targetQLD: 70, targetSGOV: 20, qqqTrigger1: -20, qqqTrigger1SgovPct: 50, qqqTrigger2: -30, qqqTrigger2RemainingPct: 100, qldRebalanceTrigger: 85 });
 const REASONS = new Set(['REGULAR_BUY', 'QQQ_DRAWDOWN_1', 'QQQ_DRAWDOWN_2', 'QLD_REBALANCE', 'NEW_CAPITAL', 'OTHER']);
 const marketCache = new Map();
+export const MACRO_SERIES = Object.freeze([
+  { id: 'us2y', fredId: 'DGS2', label: '미국 국채 2년', shortLabel: '2Y', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#2563eb' },
+  { id: 'us10y', fredId: 'DGS10', label: '미국 국채 10년', shortLabel: '10Y', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#0891b2' },
+  { id: 'yield_spread', fredId: 'T10Y2Y', label: '10Y-2Y 스프레드', shortLabel: '10Y-2Y', unit: '%p', cadence: '일간', changeUnit: 'bp', color: '#7c3aed' },
+  { id: 'vix', fredId: 'VIXCLS', label: 'VIX', shortLabel: 'VIX', unit: 'pt', cadence: '일간', changeUnit: 'pt', color: '#dc2626' },
+  { id: 'm2', fredId: 'M2SL', label: 'M2 통화량', shortLabel: 'M2', unit: '십억 달러', cadence: '월간', changeUnit: '%', color: '#059669' },
+  { id: 'fed_rate', fredId: 'DFEDTARU', lowerFredId: 'DFEDTARL', label: '연준 기준금리', shortLabel: 'Fed 상단', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#ea580c' },
+  { id: 'fed_assets', fredId: 'WALCL', label: '연준 총자산', shortLabel: 'Fed 자산', unit: '백만 달러', cadence: '주간', changeUnit: '%', color: '#0f766e' },
+  { id: 'cpi', fredId: 'CPIAUCSL', label: 'CPI', shortLabel: 'CPI', unit: '지수', cadence: '월간', changeUnit: '%', color: '#9333ea' },
+  { id: 'core_pce', fredId: 'PCEPILFE', label: 'Core PCE', shortLabel: 'Core PCE', unit: '지수', cadence: '월간', changeUnit: '%', color: '#c026d3' },
+  { id: 'unemployment', fredId: 'UNRATE', label: '실업률', shortLabel: '실업률', unit: '%', cadence: '월간', changeUnit: '%p', color: '#ca8a04' },
+  { id: 'hy_spread', fredId: 'BAMLH0A0HYM2', label: '하이일드 신용스프레드', shortLabel: 'HY 스프레드', unit: '%p', cadence: '일간', changeUnit: 'bp', color: '#be123c' },
+  { id: 'sp500', fredId: 'SP500', label: 'S&P 500', shortLabel: 'S&P 500', unit: 'pt', cadence: '일간', changeUnit: '%', color: '#16a34a' },
+  { id: 'nasdaq100', fredId: 'NASDAQ100', label: 'Nasdaq 100', shortLabel: 'Nasdaq 100', unit: 'pt', cadence: '일간', changeUnit: '%', color: '#0284c7' },
+]);
+const macroDefinition = id => MACRO_SERIES.find(item => item.id === id);
+
+function macroStart(period = '3Y') {
+  const years = { '1Y': 1, '3Y': 3, '5Y': 5, '10Y': 10 }[period] || 3;
+  const date = new Date();
+  date.setUTCFullYear(date.getUTCFullYear() - years);
+  return date.toISOString().slice(0, 10);
+}
+function parseFredCsv(csv) {
+  return csv.trim().split(/\r?\n/).slice(1).map(line => {
+    const [date, raw] = line.split(',');
+    const value = Number(raw);
+    return { date, value };
+  }).filter(point => /^\d{4}-\d{2}-\d{2}$/.test(point.date || '') && Number.isFinite(point.value));
+}
+async function cachedMacroFromSupabase(env, fredId, start) {
+  try {
+    const response = await db(env, `/rest/v1/market_observations?select=observed_on,value&series_id=eq.${encodeURIComponent(fredId)}&observed_on=gte.${start}&order=observed_on.asc`);
+    if (!response.ok) return [];
+    return (await response.json()).map(row => ({ date: row.observed_on, value: Number(row.value) })).filter(point => Number.isFinite(point.value));
+  } catch { return []; }
+}
+async function persistMacroToSupabase(env, fredId, points) {
+  if (!points.length) return;
+  try {
+    const recent = points.slice(-3000);
+    for (let index = 0; index < recent.length; index += 500) {
+      const response = await db(env, '/rest/v1/market_observations?on_conflict=series_id,observed_on', {
+        method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(recent.slice(index, index + 500).map(point => ({ series_id: fredId, observed_on: point.date, value: point.value, source: 'FRED' }))),
+      });
+      if (!response.ok) return;
+    }
+    await db(env, '/rest/v1/market_series_status?on_conflict=series_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ series_id: fredId, source: 'FRED', last_success_at: new Date().toISOString(), latest_observation_date: points.at(-1).date, last_error: null }) });
+  } catch { /* the live API remains available before the optional cache migration is applied */ }
+}
+async function fredSeries(env, fredId, start) {
+  const key = `FRED:${fredId}:${start}`;
+  const cached = marketCache.get(key);
+  if (cached?.value && cached.expires > Date.now()) return { points: cached.value, cache: 'memory' };
+  try {
+    const endpoint = new URL('https://fred.stlouisfed.org/graph/fredgraph.csv');
+    endpoint.searchParams.set('id', fredId);
+    endpoint.searchParams.set('cosd', start);
+    const response = await fetch(endpoint, { headers: { 'user-agent': 'Investment-Intelligence-Platform/1.0' } });
+    if (!response.ok) throw new Error(`FRED ${fredId} ${response.status}`);
+    const points = parseFredCsv(await response.text());
+    if (!points.length) throw new Error(`FRED ${fredId} has no observations`);
+    marketCache.set(key, { expires: Date.now() + 21600000, value: points });
+    await persistMacroToSupabase(env, fredId, points);
+    return { points, cache: 'fred' };
+  } catch (error) {
+    const points = await cachedMacroFromSupabase(env, fredId, start);
+    if (points.length) return { points, cache: 'supabase-stale', warning: error.message };
+    return { points: [], cache: 'unavailable', warning: error.message };
+  }
+}
+function macroChange(definition, points) {
+  if (points.length < 2) return null;
+  const current = points.at(-1).value;
+  const previous = ['m2', 'cpi', 'core_pce'].includes(definition.id) && points.length > 12 ? points.at(-13).value : points.at(-2).value;
+  if (['us2y', 'us10y', 'yield_spread', 'fed_rate', 'hy_spread'].includes(definition.id)) return (current - previous) * 100;
+  if (definition.id === 'unemployment' || definition.id === 'vix') return current - previous;
+  return previous ? (current / previous - 1) * 100 : null;
+}
+async function macroOverview(env) {
+  const start = macroStart('3Y');
+  const rows = await Promise.all(MACRO_SERIES.map(async definition => {
+    const [main, lower] = await Promise.all([fredSeries(env, definition.fredId, start), definition.lowerFredId ? fredSeries(env, definition.lowerFredId, start) : Promise.resolve(null)]);
+    const latest = main.points.at(-1), lowerLatest = lower?.points.at(-1);
+    return { ...definition, latest: latest?.value ?? null, lower: lowerLatest?.value ?? null, observationDate: latest?.date || null, change: macroChange(definition, main.points), available: Boolean(latest), cache: main.cache, warning: main.warning || null, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${definition.fredId}` };
+  }));
+  return { fetchedAt: new Date().toISOString(), source: 'Federal Reserve Bank of St. Louis · FRED', indicators: rows };
+}
+async function macroSeries(env, ids, period) {
+  const start = macroStart(period);
+  const selected = ids.map(macroDefinition).filter(Boolean).slice(0, 3);
+  const series = await Promise.all(selected.map(async definition => {
+    const result = await fredSeries(env, definition.fredId, start);
+    return { id: definition.id, label: definition.shortLabel, fullLabel: definition.label, unit: definition.unit, color: definition.color, cadence: definition.cadence, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${definition.fredId}`, cache: result.cache, warning: result.warning || null, points: result.points };
+  }));
+  return { period, start, fetchedAt: new Date().toISOString(), series };
+}
 
 async function sign(value, secret) { return b64(await crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), enc.encode(value))); }
 async function session(env) { const payload = b64(enc.encode(JSON.stringify({ exp: Date.now() + 2592e6 }))); return `${payload}.${await sign(payload, env.SESSION_SECRET)}`; }
@@ -221,6 +319,17 @@ async function api(request, env, url) {
     return (request.headers.get('accept') || '').includes('text/html') ? new Response(null, { status: 303, headers: { ...headers, location: `/#session=${encodeURIComponent(token)}` } }) : json({ ok: true }, 200, headers);
   }
   if (!await allowed(request, env)) return json({ error: '접근 권한이 없습니다.' }, 401);
+  if (url.pathname === '/api/macro/overview' && request.method === 'GET') {
+    try { return json(await macroOverview(env), 200, { 'cache-control': 'private, max-age=300' }); }
+    catch { return json({ error: '거시경제 지표를 불러오지 못했습니다.' }, 502); }
+  }
+  if (url.pathname === '/api/macro/series' && request.method === 'GET') {
+    const ids = (url.searchParams.get('ids') || '').split(',').filter(Boolean);
+    const period = url.searchParams.get('period') || '3Y';
+    if (!ids.length || ids.length > 3 || ids.some(id => !macroDefinition(id)) || !['1Y', '3Y', '5Y', '10Y'].includes(period)) return json({ error: '비교 지표 또는 기간을 확인하세요.' }, 400);
+    try { return json(await macroSeries(env, ids, period), 200, { 'cache-control': 'private, max-age=300' }); }
+    catch { return json({ error: '비교 시계열을 불러오지 못했습니다.' }, 502); }
+  }
   if (url.pathname === '/api/data' && request.method === 'GET') {
     const [transactionResponse, snapshotResponse, adjustmentResponse] = await Promise.all([
       db(env, `/rest/v1/transactions?select=*&user_id=eq.${env.PORTFOLIO_USER_ID}&order=traded_at.desc`),

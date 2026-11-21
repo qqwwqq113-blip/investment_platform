@@ -41,6 +41,13 @@ const benchmark = Array.from({ length: 680 }, (_, index) => ({
   date: new Date(Date.UTC(2025, 0, 1 + index)).toISOString().slice(0, 10),
   value: 500 + index * 0.24 + Math.sin(index / 18) * 22 + Math.sin(index / 61) * 35,
 }));
+const macroDefinitions = [
+  ['us2y', '미국 국채 2년', '2Y', '%'], ['us10y', '미국 국채 10년', '10Y', '%'], ['yield_spread', '10Y-2Y 스프레드', '10Y-2Y', '%p'],
+  ['vix', 'VIX', 'VIX', 'pt'], ['m2', 'M2 통화량', 'M2', '십억 달러'], ['fed_rate', '연준 기준금리', 'Fed 상단', '%'],
+  ['fed_assets', '연준 총자산', 'Fed 자산', '백만 달러'], ['cpi', 'CPI', 'CPI', '지수'], ['core_pce', 'Core PCE', 'Core PCE', '지수'],
+  ['unemployment', '실업률', '실업률', '%'], ['hy_spread', '하이일드 신용스프레드', 'HY 스프레드', '%p'], ['sp500', 'S&P 500', 'S&P 500', 'pt'], ['nasdaq100', 'Nasdaq 100', 'Nasdaq 100', 'pt'],
+];
+const macroPoints = (offset = 0) => Array.from({ length: 36 }, (_, index) => ({ date: new Date(Date.UTC(2023, index, 1)).toISOString().slice(0, 10), value: 100 + offset + index * .7 + Math.sin(index / 3) * 4 }));
 const json = value => Buffer.from(JSON.stringify(value));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 let postedTransaction = null;
@@ -53,6 +60,8 @@ const server = createServer(async (request, response) => {
   if (request.url === '/api/data') { response.setHeader('content-type', 'application/json'); response.end(json({ transactions, snapshots, adjustments: [] })); return; }
   if (request.url === '/api/settings') { response.setHeader('content-type', 'application/json'); response.end(json({ settings })); return; }
   if (request.url === '/api/benchmark') { response.setHeader('content-type', 'application/json'); response.end(json({ basis: 'adjusted_close', points: benchmark })); return; }
+  if (request.url === '/api/macro/overview') { response.setHeader('content-type', 'application/json'); response.end(json({ fetchedAt: new Date().toISOString(), source: 'FRED', indicators: macroDefinitions.map(([id, label, shortLabel, unit], index) => ({ id, label, shortLabel, unit, cadence: ['m2', 'cpi', 'core_pce', 'unemployment'].includes(id) ? '월간' : '일간', changeUnit: ['us2y', 'us10y', 'yield_spread', 'fed_rate', 'hy_spread'].includes(id) ? 'bp' : '%', latest: id === 'fed_assets' ? 7000000 : id === 'm2' ? 22000 : 100 + index, lower: id === 'fed_rate' ? 4.25 : null, observationDate: '2026-11-20', change: index % 2 ? -.12 : .18, available: true, sourceUrl: `https://fred.stlouisfed.org/series/${id}` })) })); return; }
+  if (request.url.startsWith('/api/macro/series?')) { const url = new URL(request.url, 'http://localhost'); const ids = url.searchParams.get('ids').split(','); response.setHeader('content-type', 'application/json'); response.end(json({ period: url.searchParams.get('period'), fetchedAt: new Date().toISOString(), series: ids.map((id, index) => { const definition = macroDefinitions.find(item => item[0] === id); return { id, label: definition[2], fullLabel: definition[1], unit: definition[3], color: ['#2563eb', '#dc2626', '#16a34a'][index], cadence: '일간', source: 'FRED', points: macroPoints(index * 25) }; }) })); return; }
   if (request.url === '/api/market-history' && request.method === 'POST') {
     response.setHeader('content-type', 'application/json'); response.end(json({ source: 'Yahoo Finance', adjustedPrices: true, fetchedAt: new Date().toISOString(), histories: {
       QQQ: benchmark,
@@ -124,6 +133,10 @@ try {
     }
     if (viewport.name === 'tablet-landscape') {
       await page.locator('[data-page="market"]').click();
+      await page.locator('#macro-comparison-chart svg').waitFor();
+      assert.equal(await page.locator('.macro-card').count(), 13, 'tablet landscape: thirteen macro cards');
+      assert.match(await page.locator('#macro-status').textContent(), /13\/13개 지표/);
+      await page.locator('[data-market-tab="portfolio"]').click();
       await page.locator('#market-comparison-chart svg').waitFor();
       assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark', 'tablet landscape: market dark theme');
       await page.screenshot({ path: join(phase3Screenshots, 'tablet-landscape-dark-market-analysis.png'), fullPage: true });
@@ -146,6 +159,14 @@ try {
     }
     if (viewport.name === 'tablet-portrait') {
       await page.locator('[data-page-link="market"]').first().click();
+      await page.locator('#macro-comparison-chart svg').waitFor();
+      assert.equal(await page.locator('.macro-card').count(), 13, 'tablet portrait: thirteen macro cards');
+      await page.locator('[data-macro-series="us2y"]').click();
+      assert.match(await page.locator('#macro-selection-error').textContent(), /최대 3개/);
+      await page.locator('#macro-period').selectOption('1Y');
+      await page.locator('#macro-normalization').selectOption('change');
+      assert.match(await page.locator('#macro-chart-summary').textContent(), /시작점 대비 변화/);
+      await page.locator('[data-market-tab="portfolio"]').click();
       await page.locator('#market-comparison-chart svg').waitFor();
       assert.equal(await page.locator('.analog-row').count(), 3, 'tablet: three historical analogs');
       await page.locator('[data-market-series="equity"]').check();

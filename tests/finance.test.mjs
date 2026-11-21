@@ -20,10 +20,17 @@ import {
   validateTransaction,
   validateStrategy,
 } from '../finance.js';
-import { calculateMarketDrawdown, marketDrawdownTimeline, settlementBalance, validSettings as validServerSettings } from '../worker.js';
+import { MACRO_SERIES, calculateMarketDrawdown, marketDrawdownTimeline, settlementBalance, validSettings as validServerSettings } from '../worker.js';
 
 const row = (trade_type, ticker, quantity, price, amount, fee = 0, traded_at = '2026-01-01T00:00:00Z') => ({
   trade_type, ticker, quantity, price, amount, fee, traded_at,
+});
+
+test('Market Intelligence 필수 지표 13개가 고유한 FRED 시리즈로 정의된다', () => {
+  assert.equal(MACRO_SERIES.length, 13);
+  assert.equal(new Set(MACRO_SERIES.map(item => item.id)).size, 13);
+  assert.ok(MACRO_SERIES.find(item => item.id === 'fed_rate')?.lowerFredId, '연준 목표 범위 하단 시리즈');
+  assert.deepEqual(MACRO_SERIES.slice(-2).map(item => item.id), ['sp500', 'nasdaq100']);
 });
 
 test('평균원가와 실현손익을 계산한다', () => {

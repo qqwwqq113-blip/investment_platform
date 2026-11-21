@@ -284,6 +284,24 @@ input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--da
 .dashboard-order-actions button { width: 38px; min-height: 36px; padding: 0; color: var(--ink); background: var(--surface); }
 .analysis-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 4px 0 18px; }
 .analysis-header h2 { margin: 4px 0 6px; font-size: 2rem; }
+.market-tabs { display: flex; gap: 7px; margin: 0 0 16px; padding: 5px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-soft); }
+.market-tabs button { min-height: 40px; color: var(--muted); background: transparent; border-color: transparent; }
+.market-tabs button.active { color: #fff; background: var(--accent); border-color: var(--accent); }
+.macro-summary { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 4px 0 14px; }
+.macro-summary h3 { margin: 3px 0 5px; font-size: 1.35rem; }
+.macro-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.macro-card { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+.macro-card > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.macro-card span { color: var(--muted); font-size: .82rem; font-weight: 720; }
+.macro-card a { color: var(--accent-strong); font-size: .72rem; font-weight: 800; text-decoration: none; }
+.macro-card strong { display: block; margin: 10px 0 6px; color: var(--ink-strong); font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.macro-card p { margin: 0 0 7px; color: var(--muted); font-size: .78rem; }
+.macro-card small, .macro-card em { display: block; color: var(--muted-2); font-size: .72rem; font-style: normal; line-height: 1.4; }
+.macro-card em { margin-top: 4px; color: var(--accent-strong); }
+.macro-card.unavailable { border-style: dashed; box-shadow: none; }
+.macro-card.unavailable strong { color: var(--muted); font-size: 1rem; }
+.macro-source-card { margin-top: 0; }
+.button-link { display: inline-grid; min-height: 40px; padding: 0 14px; place-items: center; border: 1px solid var(--accent); border-radius: 11px; color: #fff; background: var(--accent); font-size: .86rem; font-weight: 780; text-decoration: none; }
 .data-freshness { padding: 9px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); background: var(--surface); font-size: .82rem; }
 .data-freshness.stale { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); background: var(--warning-soft); }
 .analysis-layout { display: grid; grid-template-columns: minmax(220px, .42fr) minmax(0, 1.58fr); gap: 16px; }
@@ -374,6 +392,8 @@ input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--da
   .workspace { width: min(calc(100% - 258px), 980px); margin-left: 238px; }
   .settings-layout { grid-template-columns: 1fr; }
   .analysis-layout { grid-template-columns: 1fr; }
+  .macro-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .macro-analysis-layout .macro-chart-card { order: -1; }
   .lab-layout { grid-template-columns: 1fr; }
   .analysis-controls { grid-template-columns: repeat(3, 1fr); }
   .analysis-controls h3, .analysis-controls fieldset, .analysis-controls .field-error { grid-column: 1 / -1; }
@@ -403,7 +423,10 @@ input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--da
   .hero-main { display: block; margin: 12px 0 18px; }
   .status-summary { margin-top: 14px; text-align: left; }
   .section-heading { align-items: flex-start; flex-wrap: wrap; }
-  .dashboard-toolbar, .analysis-header { align-items: flex-start; flex-direction: column; }
+  .dashboard-toolbar, .analysis-header, .macro-summary { align-items: flex-start; flex-direction: column; }
+  .market-tabs { overflow-x: auto; }
+  .market-tabs button { flex: 1 0 auto; }
+  .macro-cards { grid-template-columns: 1fr; }
   .dashboard-toolbar > div:last-child { width: 100%; }
   .dashboard-toolbar button { flex: 1; }
   .market-bridge-grid { grid-template-columns: 1fr; }
