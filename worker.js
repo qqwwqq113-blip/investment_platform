@@ -35,6 +35,81 @@ function parseFredCsv(csv) {
     return { date, value };
   }).filter(point => /^\d{4}-\d{2}-\d{2}$/.test(point.date || '') && Number.isFinite(point.value));
 }
+async function treasuryYieldSeries(fredId, start) {
+  const key = `TREASURY:${start}`;
+  let points = marketCache.get(key)?.value;
+  if (!points) {
+    const startYear = Number(start.slice(0, 4)), endYear = new Date().getUTCFullYear();
+    const documents = await Promise.all(Array.from({ length: endYear - startYear + 1 }, (_, index) => startYear + index).map(async year => {
+      const response = await fetch(`https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value=${year}`);
+      return response.ok ? response.text() : '';
+    }));
+    points = documents.flatMap(xml => [...xml.matchAll(/<entry>[\s\S]*?<\/entry>/gi)].map(match => {
+      const block = match[0];
+      const date = block.match(/<d:NEW_DATE[^>]*>([^<]+)/i)?.[1]?.slice(0, 10);
+      const y2 = Number(block.match(/<d:BC_2YEAR[^>]*>([^<]+)/i)?.[1]);
+      const y10 = Number(block.match(/<d:BC_10YEAR[^>]*>([^<]+)/i)?.[1]);
+      return { date, y2, y10 };
+    })).filter(point => point.date && point.date >= start).sort((a, b) => a.date.localeCompare(b.date));
+    marketCache.set(key, { expires: Date.now() + 21600000, value: points });
+  }
+  const field = fredId === 'DGS2' ? 'y2' : fredId === 'DGS10' ? 'y10' : null;
+  return points.map(point => ({ date: point.date, value: field ? point[field] : point.y10 - point.y2 })).filter(point => Number.isFinite(point.value));
+}
+async function starwellSeries(fredId, start) {
+  const response = await fetch(`https://starwell.dev/api/starwell/v1/sources/fred/series/${encodeURIComponent(fredId)}/observations?start=${start}`);
+  if (!response.ok) return [];
+  const data = (await response.json())?.data || [];
+  return data.map(point => ({ date: String(point.period).length === 7 ? `${point.period}-01` : point.period, value: Number(point.value) })).filter(point => point.date >= start && Number.isFinite(point.value));
+}
+async function federalFundsTargetSeries(fredId, start) {
+  const key = 'FEDERAL_RESERVE:TARGET_RANGES';
+  let ranges = marketCache.get(key)?.value;
+  if (!ranges) {
+    const response = await fetch('https://www.federalreserve.gov/monetarypolicy/openmarket.htm');
+    if (!response.ok) return [];
+    const html = await response.text();
+    ranges = [...html.matchAll(/<a id="(\d{4})"[\s\S]*?<tbody>([\s\S]*?)<\/tbody>/gi)].flatMap(yearMatch => {
+      const year = Number(yearMatch[1]);
+      return [...yearMatch[2].matchAll(/<tr>([\s\S]*?)<\/tr>/gi)].map(rowMatch => {
+        const cells = [...rowMatch[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(cell => cell[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim());
+        const range = cells[3]?.match(/([\d.]+)\s*-\s*([\d.]+)/);
+        const timestamp = Date.parse(`${cells[0]}, ${year} UTC`);
+        return range && Number.isFinite(timestamp) ? { date: new Date(timestamp).toISOString().slice(0, 10), lower: Number(range[1]), upper: Number(range[2]) } : null;
+      }).filter(Boolean);
+    }).sort((a, b) => a.date.localeCompare(b.date));
+    marketCache.set(key, { expires: Date.now() + 21600000, value: ranges });
+  }
+  const field = fredId === 'DFEDTARL' ? 'lower' : 'upper';
+  return ranges.filter(point => point.date >= start).map(point => ({ date: point.date, value: point[field] }));
+}
+async function corePceSeries(start) {
+  const response = await fetch('https://api.db.nomics.world/v22/series/BEA/NIPA-T20804/DPCCRG-M?observations=1');
+  if (!response.ok) return [];
+  const doc = (await response.json())?.series?.docs?.[0];
+  return (doc?.period || []).map((period, index) => ({ date: `${period}-01`, value: Number(doc.value?.[index]) })).filter(point => point.date >= start && Number.isFinite(point.value));
+}
+async function nasdaq100Series(start) {
+  const history = await marketHistory('^NDX');
+  return history.filter(point => point.date >= start).map(point => ({ date: point.date, value: Number(point.adjusted || point.close) })).filter(point => Number.isFinite(point.value));
+}
+function alternativeMetadata(fredId) {
+  if (['DGS2', 'DGS10', 'T10Y2Y'].includes(fredId)) return { source: 'U.S. Treasury', sourceUrl: 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates' };
+  if (['DFEDTARU', 'DFEDTARL'].includes(fredId)) return { source: 'Federal Reserve', sourceUrl: 'https://www.federalreserve.gov/monetarypolicy/openmarket.htm' };
+  if (fredId === 'PCEPILFE') return { source: 'BEA via DBnomics', sourceUrl: 'https://db.nomics.world/BEA/NIPA-T20804/DPCCRG-M' };
+  if (fredId === 'NASDAQ100') return { source: 'Yahoo Finance', sourceUrl: 'https://finance.yahoo.com/quote/%5ENDX/history/' };
+  return { source: 'FRED via Starwell', sourceUrl: `https://fred.stlouisfed.org/series/${fredId}` };
+}
+async function alternativeMacroSeries(fredId, start) {
+  const metadata = alternativeMetadata(fredId);
+  let points = [];
+  if (['DGS2', 'DGS10', 'T10Y2Y'].includes(fredId)) points = await treasuryYieldSeries(fredId, start);
+  else if (['M2SL', 'CPIAUCSL', 'UNRATE'].includes(fredId)) points = await starwellSeries(fredId, start);
+  else if (['DFEDTARU', 'DFEDTARL'].includes(fredId)) points = await federalFundsTargetSeries(fredId, start);
+  else if (fredId === 'PCEPILFE') points = await corePceSeries(start);
+  else if (fredId === 'NASDAQ100') points = await nasdaq100Series(start);
+  return { ...metadata, points };
+}
 async function cachedMacroFromSupabase(env, fredId, start) {
   try {
     const response = await db(env, `/rest/v1/market_observations?select=observed_on,value&series_id=eq.${encodeURIComponent(fredId)}&observed_on=gte.${start}&order=observed_on.asc`);
@@ -42,24 +117,24 @@ async function cachedMacroFromSupabase(env, fredId, start) {
     return (await response.json()).map(row => ({ date: row.observed_on, value: Number(row.value) })).filter(point => Number.isFinite(point.value));
   } catch { return []; }
 }
-async function persistMacroToSupabase(env, fredId, points) {
+async function persistMacroToSupabase(env, fredId, points, source = 'FRED') {
   if (!points.length) return;
   try {
     const recent = points.slice(-3000);
     for (let index = 0; index < recent.length; index += 500) {
       const response = await db(env, '/rest/v1/market_observations?on_conflict=series_id,observed_on', {
         method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify(recent.slice(index, index + 500).map(point => ({ series_id: fredId, observed_on: point.date, value: point.value, source: 'FRED' }))),
+        body: JSON.stringify(recent.slice(index, index + 500).map(point => ({ series_id: fredId, observed_on: point.date, value: point.value, source }))),
       });
       if (!response.ok) return;
     }
-    await db(env, '/rest/v1/market_series_status?on_conflict=series_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ series_id: fredId, source: 'FRED', last_success_at: new Date().toISOString(), latest_observation_date: points.at(-1).date, last_error: null }) });
+    await db(env, '/rest/v1/market_series_status?on_conflict=series_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ series_id: fredId, source, last_success_at: new Date().toISOString(), latest_observation_date: points.at(-1).date, last_error: null }) });
   } catch { /* the live API remains available before the optional cache migration is applied */ }
 }
 async function fredSeries(env, fredId, start) {
   const key = `FRED:${fredId}:${start}`;
   const cached = marketCache.get(key);
-  if (cached?.value && cached.expires > Date.now()) return { points: cached.value, cache: 'memory' };
+  if (cached?.value && cached.expires > Date.now()) return { points: cached.value, cache: 'memory', source: cached.source || 'FRED', sourceUrl: cached.sourceUrl || `https://fred.stlouisfed.org/series/${fredId}` };
   try {
     const endpoint = new URL('https://fred.stlouisfed.org/graph/fredgraph.csv');
     endpoint.searchParams.set('id', fredId);
@@ -75,13 +150,22 @@ async function fredSeries(env, fredId, start) {
     if (!response.ok) throw new Error(`FRED ${fredId} ${response.status}`);
     const points = parseFredCsv(await response.text());
     if (!points.length) throw new Error(`FRED ${fredId} has no observations`);
-    marketCache.set(key, { expires: Date.now() + 21600000, value: points });
+    marketCache.set(key, { expires: Date.now() + 21600000, value: points, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${fredId}` });
     await persistMacroToSupabase(env, fredId, points);
-    return { points, cache: 'fred' };
+    return { points, cache: 'fred', source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${fredId}` };
   } catch (error) {
+    try {
+      const alternative = await alternativeMacroSeries(fredId, start);
+      if (alternative.points.length) {
+        marketCache.set(key, { expires: Date.now() + 21600000, value: alternative.points, source: alternative.source, sourceUrl: alternative.sourceUrl });
+        await persistMacroToSupabase(env, fredId, alternative.points, alternative.source);
+        return { ...alternative, cache: 'official-fallback', warning: error.message };
+      }
+    } catch { /* continue to durable cache */ }
     const points = await cachedMacroFromSupabase(env, fredId, start);
-    if (points.length) return { points, cache: 'supabase-stale', warning: error.message };
-    return { points: [], cache: 'unavailable', warning: error.message };
+    const metadata = alternativeMetadata(fredId);
+    if (points.length) return { ...metadata, points, cache: 'supabase-stale', warning: error.message };
+    return { ...metadata, points: [], cache: 'unavailable', warning: error.message };
   }
 }
 function macroChange(definition, points) {
@@ -101,7 +185,7 @@ async function macroOverview(env) {
     const batch = await Promise.all(MACRO_SERIES.slice(index, index + 2).map(async definition => {
       const [main, lower] = await Promise.all([fredSeries(env, definition.fredId, start), definition.lowerFredId ? fredSeries(env, definition.lowerFredId, start) : Promise.resolve(null)]);
       const latest = main.points.at(-1), lowerLatest = lower?.points.at(-1);
-      return { ...definition, latest: latest?.value ?? null, lower: lowerLatest?.value ?? null, observationDate: latest?.date || null, change: macroChange(definition, main.points), available: Boolean(latest), cache: main.cache, warning: main.warning || null, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${definition.fredId}` };
+      return { ...definition, latest: latest?.value ?? null, lower: lowerLatest?.value ?? null, observationDate: latest?.date || null, change: macroChange(definition, main.points), available: Boolean(latest), cache: main.cache, warning: main.warning || null, source: main.source || 'FRED', sourceUrl: main.sourceUrl || `https://fred.stlouisfed.org/series/${definition.fredId}` };
     }));
     rows.push(...batch);
   }
@@ -112,7 +196,7 @@ async function macroSeries(env, ids, period) {
   const selected = ids.map(macroDefinition).filter(Boolean).slice(0, 3);
   const series = await Promise.all(selected.map(async definition => {
     const result = await fredSeries(env, definition.fredId, start);
-    return { id: definition.id, label: definition.shortLabel, fullLabel: definition.label, unit: definition.unit, color: definition.color, cadence: definition.cadence, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${definition.fredId}`, cache: result.cache, warning: result.warning || null, points: result.points };
+    return { id: definition.id, label: definition.shortLabel, fullLabel: definition.label, unit: definition.unit, color: definition.color, cadence: definition.cadence, source: result.source || 'FRED', sourceUrl: result.sourceUrl || `https://fred.stlouisfed.org/series/${definition.fredId}`, cache: result.cache, warning: result.warning || null, points: result.points };
   }));
   return { period, start, fetchedAt: new Date().toISOString(), series };
 }
