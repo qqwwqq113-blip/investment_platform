@@ -43,16 +43,18 @@ async function treasuryYieldSeries(fredId, start) {
     if (!treasuryPending.has(key)) treasuryPending.set(key, (async () => {
       const startYear = Number(start.slice(0, 4)), endYear = new Date().getUTCFullYear(), rows = [];
       for (let year = startYear; year <= endYear; year += 1) {
-        const endpoint = `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${year}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${year}&page&_format=csv`;
-        const response = await fetch(endpoint, { headers: { accept: 'text/csv' } });
-        if (!response.ok) continue;
-        const lines = (await response.text()).trim().split(/\r?\n/).slice(1);
-        for (const line of lines) {
-          const cells = line.split(',').map(cell => cell.replace(/^"|"$/g, '').trim());
-          const [month, day, rowYear] = (cells[0] || '').split('/');
-          const date = rowYear && month && day ? `${rowYear}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
-          rows.push({ date, y2: Number(cells[7]), y10: Number(cells[11]) });
-        }
+        try {
+          const endpoint = `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${year}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${year}&page&_format=csv`;
+          const response = await fetch(endpoint, { headers: { accept: 'text/csv' } });
+          if (!response.ok) continue;
+          const lines = (await response.text()).trim().split(/\r?\n/).slice(1);
+          for (const line of lines) {
+            const cells = line.split(',').map(cell => cell.replace(/^"|"$/g, '').trim());
+            const [month, day, rowYear] = (cells[0] || '').split('/');
+            const date = rowYear && month && day ? `${rowYear}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
+            rows.push({ date, y2: Number(cells[7]), y10: Number(cells[11]) });
+          }
+        } catch { /* retain successful years when Treasury throttles an older yearly file */ }
       }
       const value = rows.filter(point => point.date >= start && Number.isFinite(point.y2) && Number.isFinite(point.y10)).sort((a, b) => a.date.localeCompare(b.date));
       if (value.length) marketCache.set(key, { expires: Date.now() + 21600000, value });
