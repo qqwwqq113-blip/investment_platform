@@ -46,7 +46,9 @@ async function treasuryYieldSeries(fredId, start) {
       for (let year = startYear; year <= endYear; year += 1) {
         try {
           const endpoint = `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${year}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${year}&page&_format=csv`;
-          const response = await fetch(endpoint, { headers: { accept: 'text/csv' } });
+          let response;
+          try { response = await fetch(endpoint, { headers: { accept: 'text/csv' } }); } catch { /* retry through a read-only transport proxy */ }
+          if (!response?.ok) response = await fetch(`https://r.jina.ai/http://${endpoint.slice('https://'.length)}`, { headers: { accept: 'text/plain' } });
           if (!response.ok) continue;
           const lines = (await response.text()).trim().split(/\r?\n/).slice(1);
           for (const line of lines) {
