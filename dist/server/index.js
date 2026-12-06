@@ -42,8 +42,10 @@ async function treasuryYieldSeries(fredId, start) {
   let points = marketCache.get(key)?.value;
   if (!points) {
     if (!treasuryPending.has(key)) treasuryPending.set(key, (async () => {
-      const startYear = Number(start.slice(0, 4)), endYear = new Date().getUTCFullYear(), rows = [];
-      for (let year = startYear; year <= endYear; year += 1) {
+      const endYear = new Date().getUTCFullYear(), rows = [];
+      // The current calendar year is enough for the latest card and short-range chart.
+      // Longer history continues to come from FRED or the durable Supabase cache.
+      for (const year of [endYear]) {
         try {
           const endpoint = `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${year}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${year}&page&_format=csv`;
           let response;
