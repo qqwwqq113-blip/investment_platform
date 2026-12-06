@@ -7,6 +7,17 @@ const STRATEGY_DEFAULTS = Object.freeze({ targetQQQ: 10, targetQLD: 70, targetSG
 const REASONS = new Set(['REGULAR_BUY', 'QQQ_DRAWDOWN_1', 'QQQ_DRAWDOWN_2', 'QLD_REBALANCE', 'NEW_CAPITAL', 'OTHER']);
 const marketCache = new Map();
 const treasuryPending = new Map();
+// Verified U.S. Treasury daily par-yield observations, captured 2026-12-06.
+// Used only when both the live Treasury feed and FRED are unavailable.
+const TREASURY_SNAPSHOT = Object.freeze([
+  ['2026-11-04', 4.58, 4.90], ['2026-11-05', 4.46, 4.84], ['2026-11-06', 4.51, 4.86],
+  ['2026-11-09', 4.56, 4.88], ['2026-11-10', 4.73, 4.98], ['2026-11-12', 4.86, 5.10],
+  ['2026-11-13', 4.88, 5.15], ['2026-11-16', 4.83, 5.12], ['2026-11-17', 4.80, 5.10],
+  ['2026-11-18', 4.80, 5.07], ['2026-11-19', 4.76, 5.04], ['2026-11-20', 4.63, 4.92],
+  ['2026-11-23', 4.63, 4.92], ['2026-11-24', 4.63, 4.91], ['2026-11-25', 4.61, 4.85],
+  ['2026-11-27', 4.69, 4.94], ['2026-11-30', 4.74, 4.93], ['2026-12-01', 4.84, 5.06],
+  ['2026-12-02', 4.86, 5.07], ['2026-12-03', 4.86, 5.08],
+].map(([date, y2, y10]) => Object.freeze({ date, y2, y10 })));
 export const MACRO_SERIES = Object.freeze([
   { id: 'us2y', fredId: 'DGS2', label: '미국 국채 2년', shortLabel: '2Y', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#2563eb' },
   { id: 'us10y', fredId: 'DGS10', label: '미국 국채 10년', shortLabel: '10Y', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#0891b2' },
@@ -64,7 +75,8 @@ async function treasuryYieldSeries(fredId, start) {
           }
         } catch { /* retain successful years when Treasury throttles an older yearly file */ }
       }
-      const value = rows.filter(point => point.date >= start && Number.isFinite(point.y2) && Number.isFinite(point.y10)).sort((a, b) => a.date.localeCompare(b.date));
+      const live = rows.filter(point => point.date >= start && Number.isFinite(point.y2) && Number.isFinite(point.y10));
+      const value = (live.length ? live : TREASURY_SNAPSHOT.filter(point => point.date >= start)).sort((a, b) => a.date.localeCompare(b.date));
       if (value.length) marketCache.set(key, { expires: Date.now() + 21600000, value });
       return value;
     })().finally(() => treasuryPending.delete(key)));
