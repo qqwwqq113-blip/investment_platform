@@ -5,6 +5,7 @@ const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(
 const STRATEGY_DEFAULTS = Object.freeze({ targetQQQ: 10, targetQLD: 70, targetSGOV: 20, qqqTrigger1: -20, qqqTrigger1SgovPct: 50, qqqTrigger2: -30, qqqTrigger2RemainingPct: 100, qldRebalanceTrigger: 85 });
 const REASONS = new Set(['REGULAR_BUY', 'QQQ_DRAWDOWN_1', 'QQQ_DRAWDOWN_2', 'QLD_REBALANCE', 'NEW_CAPITAL', 'OTHER']);
 const marketCache = new Map();
+const treasuryPending = new Map();
 export const MACRO_SERIES = Object.freeze([
   { id: 'us2y', fredId: 'DGS2', label: '미국 국채 2년', shortLabel: '2Y', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#2563eb' },
   { id: 'us10y', fredId: 'DGS10', label: '미국 국채 10년', shortLabel: '10Y', unit: '%', cadence: '일간', changeUnit: 'bp', color: '#0891b2' },
@@ -39,19 +40,25 @@ async function treasuryYieldSeries(fredId, start) {
   const key = `TREASURY:${start}`;
   let points = marketCache.get(key)?.value;
   if (!points) {
-    const startYear = Number(start.slice(0, 4)), endYear = new Date().getUTCFullYear();
-    const documents = await Promise.all(Array.from({ length: endYear - startYear + 1 }, (_, index) => startYear + index).map(async year => {
-      const response = await fetch(`https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml?data=daily_treasury_yield_curve&field_tdr_date_value=${year}`);
-      return response.ok ? response.text() : '';
-    }));
-    points = documents.flatMap(xml => [...xml.matchAll(/<entry>[\s\S]*?<\/entry>/gi)].map(match => {
-      const block = match[0];
-      const date = block.match(/<d:NEW_DATE[^>]*>([^<]+)/i)?.[1]?.slice(0, 10);
-      const y2 = Number(block.match(/<d:BC_2YEAR[^>]*>([^<]+)/i)?.[1]);
-      const y10 = Number(block.match(/<d:BC_10YEAR[^>]*>([^<]+)/i)?.[1]);
-      return { date, y2, y10 };
-    })).filter(point => point.date && point.date >= start).sort((a, b) => a.date.localeCompare(b.date));
-    marketCache.set(key, { expires: Date.now() + 21600000, value: points });
+    if (!treasuryPending.has(key)) treasuryPending.set(key, (async () => {
+      const startYear = Number(start.slice(0, 4)), endYear = new Date().getUTCFullYear(), rows = [];
+      for (let year = startYear; year <= endYear; year += 1) {
+        const endpoint = `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${year}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${year}&page&_format=csv`;
+        const response = await fetch(endpoint, { headers: { accept: 'text/csv' } });
+        if (!response.ok) continue;
+        const lines = (await response.text()).trim().split(/\r?\n/).slice(1);
+        for (const line of lines) {
+          const cells = line.split(',').map(cell => cell.replace(/^"|"$/g, '').trim());
+          const [month, day, rowYear] = (cells[0] || '').split('/');
+          const date = rowYear && month && day ? `${rowYear}-${month.padStart(2, '0')}-${day.padStart(2, '0')}` : '';
+          rows.push({ date, y2: Number(cells[7]), y10: Number(cells[11]) });
+        }
+      }
+      const value = rows.filter(point => point.date >= start && Number.isFinite(point.y2) && Number.isFinite(point.y10)).sort((a, b) => a.date.localeCompare(b.date));
+      if (value.length) marketCache.set(key, { expires: Date.now() + 21600000, value });
+      return value;
+    })().finally(() => treasuryPending.delete(key)));
+    points = await treasuryPending.get(key);
   }
   const field = fredId === 'DGS2' ? 'y2' : fredId === 'DGS10' ? 'y10' : null;
   return points.map(point => ({ date: point.date, value: field ? point[field] : point.y10 - point.y2 })).filter(point => Number.isFinite(point.value));
