@@ -89,14 +89,28 @@ async function corePceSeries(start) {
   const doc = (await response.json())?.series?.docs?.[0];
   return (doc?.period || []).map((period, index) => ({ date: `${period}-01`, value: Number(doc.value?.[index]) })).filter(point => point.date >= start && Number.isFinite(point.value));
 }
-async function nasdaq100Series(start) {
-  const history = await marketHistory('^NDX');
+async function federalAssetsSeries(start) {
+  const response = await fetch('https://www.federalreserve.gov/datadownload/Preview.aspx?pi=400&preview=H41%2FH41%2FRESPPA_N.WW&rel=H41');
+  if (!response.ok) return [];
+  const html = await response.text();
+  return [...html.matchAll(/<tr[^>]*>[\s\S]*?<td[^>]*>H41\/H41\/RESPPA_N\.WW<\/td>[\s\S]*?<td[^>]*>(\d{4}-\d{2}-\d{2})<\/td>[\s\S]*?<td[^>]*>([\d,.]+)<\/td>[\s\S]*?<\/tr>/gi)]
+    .map(match => ({ date: match[1], value: Number(match[2].replaceAll(',', '')) }))
+    .filter(point => point.date >= start && Number.isFinite(point.value))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+async function yahooIndexSeries(ticker, start) {
+  const history = await marketHistory(ticker);
   return history.filter(point => point.date >= start).map(point => ({ date: point.date, value: Number(point.adjusted || point.close) })).filter(point => Number.isFinite(point.value));
+}
+async function nasdaq100Series(start) {
+  return yahooIndexSeries('^NDX', start);
 }
 function alternativeMetadata(fredId) {
   if (['DGS2', 'DGS10', 'T10Y2Y'].includes(fredId)) return { source: 'U.S. Treasury', sourceUrl: 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates' };
   if (['DFEDTARU', 'DFEDTARL'].includes(fredId)) return { source: 'Federal Reserve', sourceUrl: 'https://www.federalreserve.gov/monetarypolicy/openmarket.htm' };
+  if (fredId === 'WALCL') return { source: 'Federal Reserve H.4.1', sourceUrl: 'https://www.federalreserve.gov/releases/h41/' };
   if (fredId === 'PCEPILFE') return { source: 'BEA via DBnomics', sourceUrl: 'https://db.nomics.world/BEA/NIPA-T20804/DPCCRG-M' };
+  if (fredId === 'SP500') return { source: 'Yahoo Finance', sourceUrl: 'https://finance.yahoo.com/quote/%5EGSPC/history/' };
   if (fredId === 'NASDAQ100') return { source: 'Yahoo Finance', sourceUrl: 'https://finance.yahoo.com/quote/%5ENDX/history/' };
   return { source: 'FRED via Starwell', sourceUrl: `https://fred.stlouisfed.org/series/${fredId}` };
 }
@@ -106,7 +120,9 @@ async function alternativeMacroSeries(fredId, start) {
   if (['DGS2', 'DGS10', 'T10Y2Y'].includes(fredId)) points = await treasuryYieldSeries(fredId, start);
   else if (['M2SL', 'CPIAUCSL', 'UNRATE'].includes(fredId)) points = await starwellSeries(fredId, start);
   else if (['DFEDTARU', 'DFEDTARL'].includes(fredId)) points = await federalFundsTargetSeries(fredId, start);
+  else if (fredId === 'WALCL') points = await federalAssetsSeries(start);
   else if (fredId === 'PCEPILFE') points = await corePceSeries(start);
+  else if (fredId === 'SP500') points = await yahooIndexSeries('^GSPC', start);
   else if (fredId === 'NASDAQ100') points = await nasdaq100Series(start);
   return { ...metadata, points };
 }
