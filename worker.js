@@ -49,8 +49,11 @@ async function treasuryYieldSeries(fredId, start) {
           const endpoint = `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/${year}/all?type=daily_treasury_yield_curve&field_tdr_date_value=${year}&page&_format=csv`;
           let response;
           try { response = await fetch(endpoint, { headers: { accept: 'text/csv' } }); } catch { /* retry through a read-only transport proxy */ }
-          if (!response?.ok) response = await fetch(`https://r.jina.ai/http://${endpoint.slice('https://'.length)}`, { headers: { accept: 'text/plain' } });
-          if (!response.ok) continue;
+          if (!response?.ok) {
+            await response?.body?.cancel();
+            response = await fetch(`https://r.jina.ai/http://${endpoint.slice('https://'.length)}`, { headers: { accept: 'text/plain' } });
+          }
+          if (!response.ok) { await response.body?.cancel(); continue; }
           const lines = (await response.text()).trim().split(/\r?\n/).slice(1);
           for (const line of lines) {
             const cells = line.split(',').map(cell => cell.replace(/^"|"$/g, '').trim());
@@ -173,16 +176,21 @@ async function fredSeries(env, fredId, start) {
     if (!response.ok) {
       // FRED's graph CDN can cache transient 520 responses for individual series.
       // A six-hour retry key requests the same official CSV without fabricating data.
+      await response.body?.cancel();
       endpoint.searchParams.set('_', String(Math.floor(Date.now() / 21600000)));
       response = await fetch(endpoint, requestOptions);
     }
-    if (!response.ok) throw new Error(`FRED ${fredId} ${response.status}`);
+    if (!response.ok) { const status = response.status; await response.body?.cancel(); throw new Error(`FRED ${fredId} ${status}`); }
     const points = parseFredCsv(await response.text());
     if (!points.length) throw new Error(`FRED ${fredId} has no observations`);
     marketCache.set(key, { expires: Date.now() + 21600000, value: points, source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${fredId}` });
     await persistMacroToSupabase(env, fredId, points);
     return { points, cache: 'fred', source: 'FRED', sourceUrl: `https://fred.stlouisfed.org/series/${fredId}` };
   } catch (error) {
+    if (['DGS2', 'DGS10', 'T10Y2Y'].includes(fredId)) {
+      const cached = await cachedMacroFromSupabase(env, fredId, start);
+      if (cached.length) return { ...alternativeMetadata(fredId), points: cached, cache: 'supabase-stale', warning: error.message };
+    }
     try {
       const alternative = await alternativeMacroSeries(fredId, start);
       if (alternative.points.length) {
